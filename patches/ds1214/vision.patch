@@ -1,0 +1,66 @@
+--- a/video_frames.py
++++ b/video_frames.py
+@@ -61,11 +61,17 @@
+             buf = io.BytesIO()
+             image.save(buf, format="JPEG", quality=85)
+             data = base64.b64encode(buf.getvalue()).decode()
++            # Repeated identical frames waste visual context and can drown out
++            # later scenes. Keep the start of each run and the clip duration.
++            # Compare only adjacent encoded images, so A -> B -> A survives.
++            url = "data:image/jpeg;base64," + data
++            if frames and frames[-1]["url"] == url:
++                continue
+             total_bytes += len(data)
+             if total_bytes > 64 << 20:
+                 raise VideoError("decoded video frames exceed 64 MiB")
+             timestamp = max(0.0, float(selected.pts * stream.time_base) - start) if selected.pts is not None else target - start
+-            frames.append({"timestamp": round(timestamp, 3), "url": "data:image/jpeg;base64," + data})
++            frames.append({"timestamp": round(timestamp, 3), "url": url})
+         return {"duration": round(duration, 3), "frames": frames}
+
+
+--- a/vision_encoder.py
++++ b/vision_encoder.py
+@@ -336,7 +336,9 @@
+                 return
+             try:
+                 req = json.loads(recv_exact(s, n))
+-                if "videos" in req:
++                if req == {"health": True}:
++                    hdr, data = {"ok": True, "encoder": "ds1214"}, b""
++                elif "videos" in req:
+                     try:
+                         hdr, data = {"ok": True, "videos": decode_videos(req)}, b""
+                     except MediaError:
+--- a/inference/image_processor.py
++++ b/inference/image_processor.py
+@@ -117,12 +117,28 @@
+     p = args.vision_patch_size
+     with Image.open(io.BytesIO(load_image_bytes(record))) as source:
+         image = source.convert("RGB")
+-    n_llm_h, n_llm_w, best_height, best_width = plan_image_grid(image.width, image.height, args)
++    # Flat fields have no contrast to anchor the vision encoder. Give only
++    # truly constant RGB inputs a neutral margin within the same patch grid.
++    uniform = all(lo == hi for lo, hi in image.getextrema())
++    width, height = image.size
++    if uniform:
++        center = image.getpixel((0, 0))
++        # A neutral field has no chroma contrast against a gray surround.
++        # Represent it without a border on the minimum grid.
++        if min(center) == max(center):
++            width = height = int(args.vision_min_pixels ** 0.5)
++    n_llm_h, n_llm_w, best_height, best_width = plan_image_grid(width, height, args)
+     n_vit_h, n_vit_w = best_height // p, best_width // p
+     if args.vision_max_wh_ratio is not None and image.width >= args.vision_max_wh_ratio * image.height:
+         image = image.resize((best_width, best_height))
+     else:
+         image = ImageOps.pad(image, (best_width, best_height), color=(127, 127, 127))
++    if uniform:
++        dx, dy = best_width // 10, best_height // 10
++        if min(center) == max(center):
++            dx = dy = 0
++        image = Image.new("RGB", (best_width, best_height), (127, 127, 127))
++        image.paste(center, (dx, dy, best_width - dx, best_height - dy))
+     x = torch.from_numpy(np.asarray(image, dtype=np.float32)).permute(2, 0, 1) / 255
+     x = ((x - 0.5) / 0.5).to(torch.bfloat16)
+     patches = x.reshape(3, n_vit_h, p, n_vit_w, p).permute(1, 3, 0, 2, 4).reshape(n_vit_h * n_vit_w, 3, p, p)

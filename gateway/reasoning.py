@@ -78,7 +78,7 @@ def _map_effort(effort, allowed, aliases) -> Optional[str]:
     return fallback
 
 
-def _extract_intent(body: dict):
+def _extract_intent(body: dict, *, deepseek=False):
     """Pull (enabled, effort) intent from anywhere a client might have put it.
 
     enabled: True/False/None (None = client said nothing about on/off).
@@ -87,15 +87,20 @@ def _extract_intent(body: dict):
     ctk = body.get("chat_template_kwargs")
     ctk = ctk if isinstance(ctk, dict) else {}
 
+    def switch(v):
+        if deepseek and isinstance(v, dict):
+            return {"enabled": True, "disabled": False}.get(str(v.get("type")))
+        return v
+
     enabled: Optional[bool] = None
     for k in _ENABLE_KEYS_CTK:
-        v = ctk.get(k)
+        v = switch(ctk.get(k))
         if isinstance(v, bool):
             enabled = v
             break
     if enabled is None:
         for k in _ENABLE_KEYS_TOP:
-            v = body.get(k)
+            v = switch(body.get(k))
             if isinstance(v, bool):
                 enabled = v
                 break
@@ -103,6 +108,12 @@ def _extract_intent(body: dict):
     effort = body.get("reasoning_effort")
     if effort is None:
         effort = ctk.get("reasoning_effort")
+    if deepseek and isinstance(body.get("reasoning"), dict):
+        reasoning = body["reasoning"]
+        if effort is None:
+            effort = reasoning.get("effort")
+        if enabled is None and isinstance(reasoning.get("enabled"), bool):
+            enabled = reasoning["enabled"]
     if isinstance(effort, str) and effort.strip().lower() in _EFFORT_OFF:
         effort = None
         if enabled is None:
@@ -143,8 +154,8 @@ def _has_signal(body: dict) -> bool:
     return any(k in body for k in keys) or any(k in ctk for k in keys)
 
 
-def _apply_qwen_enable_thinking(body: dict, enabled, effort) -> None:
-    """SGLang NVFP4 build: enable_thinking + reasoning_effort, both inside ctk.
+def _apply_enable_thinking(body: dict, enabled, effort) -> None:
+    """SGLang and TensorFold: enable_thinking + reasoning_effort, both inside ctk.
 
     Effort MUST ride inside chat_template_kwargs, not top level: LiteLLM
     recognizes top-level `reasoning_effort` as an official OpenAI param and
@@ -178,7 +189,9 @@ def _apply_qwen_thinking(body: dict, enabled, effort) -> None:
 
 
 _DIALECTS = {
-    "qwen_enable_thinking": _apply_qwen_enable_thinking,
+    "deepseek_v41": _apply_enable_thinking,
+    "deepseek_v41_numeric": _apply_enable_thinking,
+    "qwen_enable_thinking": _apply_enable_thinking,
     "qwen_thinking": _apply_qwen_thinking,
     "passthrough": None,  # leave the request exactly as the client sent it
 }
@@ -222,8 +235,14 @@ def normalize(body: dict, dialect: str, efforts=None, effort_aliases=None) -> di
     apply = _DIALECTS.get(dialect)
     if apply is None or not _has_signal(body):
         return body
-    enabled, effort = _extract_intent(body)
-    effort = _map_effort(effort, efforts, effort_aliases)
+    enabled, effort = _extract_intent(body, deepseek=dialect.startswith("deepseek_v41"))
+    if dialect == "deepseek_v41_numeric" and effort is not None:
+        # Keep numeric input exact. Let the server reject out-of-range values
+        # rather than silently substituting a different level.
+        level = str(effort).strip().lower()
+        effort = (effort_aliases or {}).get(level, level)
+    else:
+        effort = _map_effort(effort, efforts, effort_aliases)
     _strip_reasoning(body)
     apply(body, enabled, effort)
     return body
@@ -312,6 +331,11 @@ class DialectResolver:
         """(dialect, efforts, effort_aliases) for an alias's loaded backend."""
         served = self._alias_to_model.get(alias, alias) or alias
         for match, dialect, efforts, aliases in self._rules:
-            if match in served:
+            # The staged TensorFold build has a mixed-case model ID. Restrict
+            # its policy to this release, including behind the openai/ prefix.
+            if dialect.startswith("deepseek_v41"):
+                if served.rsplit("/", 1)[-1].casefold() == match.casefold():
+                    return dialect, efforts, aliases
+            elif match in served:
                 return dialect, efforts, aliases
         return self._default, [], {}

@@ -403,3 +403,18 @@ GPU utilization is per host (one GB10 per Spark) via `nvidia_gpu_exporter` on
 BOTH nodes (`primary-gpu` + `worker1-gpu` jobs). Memory panels use
 node_exporter (`MemTotal - MemAvailable`) — on unified memory, nvidia-smi's
 `memory.used` is misleading.
+
+### TensorFold 1214
+
+The SparkStation dashboard uses TensorFold histograms directly for prompt length
+and per-request time per output token (TPOT). The latter averages token times
+within each request, so its percentiles are separate from individual vLLM
+token intervals. Accepted tokens per decode round includes rounds without
+drafts. Prefix cache hits are unavailable on this build. KV occupancy is
+available independently.
+
+After a profile change, check the supervisor, gateway, active backends and both
+workers' GPU and node targets in Prometheus. Send a streaming chat after the
+first scrape and allow another scrape before checking gateway latency, engine
+throughput, queue, KV and draft metrics. Idle histograms can return NaN.
+Check active memory alerts separately from target health.

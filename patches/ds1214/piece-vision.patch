@@ -1,0 +1,135 @@
+--- a/zig/src/core/lane_rounds.zig
++++ b/zig/src/core/lane_rounds.zig
+@@ -33,7 +33,7 @@
+     pub const Wait = @import("wait_reason.zig").Wait;
+     pub const Verdict = union(enum) { admit, wait: Wait, skip: Wait, refuse };
+     pub const Piece = struct { key: usize, start: u64, end: u64, save: bool, run: bool = true };
+-    pub const Ask = struct { key: usize, prompt: []const u32, max_tokens: u32, submitted_s: f64 };
++    pub const Ask = struct { key: usize, prompt: []const u32, max_tokens: u32, submitted_s: f64, has_images: bool = false };
+
+     pub const VTable = struct {
+         /// An admission pass starts (a lane is free and requests wait).
+@@ -80,7 +80,7 @@
+         while (i < h.queued.items.len and free > 0 and !pressure.holds(h)) {
+             const job = h.queued.items[i];
+             var why: []const u8 = "";
+-            const v = rd.vtable.admit(rd.ctx, .{ .key = @intFromPtr(job), .prompt = job.request.prompt, .max_tokens = job.request.max_tokens, .submitted_s = seconds(job.submitted) }, &why);
++            const v = rd.vtable.admit(rd.ctx, .{ .key = @intFromPtr(job), .prompt = job.request.prompt, .max_tokens = job.request.max_tokens, .submitted_s = seconds(job.submitted), .has_images = job.request.images.len != 0 }, &why);
+             switch (v) {
+                 .admit => {
+                     if (h.admitted.append(h.gpa, job)) |_| {} else |_| break;
+--- a/zig/src/families/deepseek_v41/sched_host.zig
++++ b/zig/src/families/deepseek_v41/sched_host.zig
+@@ -148,6 +148,8 @@
+         const h = self(ctx);
+         std.debug.assert(key == h.cur.key);
+         const ss = h.gt.sessions.?;
++        // Image placeholders alone cannot identify cached pixels. Still plan KV pages.
++        if (h.cur.has_images) return .{};
+         const x = try ss.find(h.cur.prompt);
+         return .{ .hit = if (x) |y| .{ .id = y.id, .pos = y.pos, .ram = y.ram } else null, .miss = ss.store.last };
+     }
+--- a/zig/src/families/deepseek_v41/target.zig
++++ b/zig/src/families/deepseek_v41/target.zig
+@@ -71,6 +71,9 @@
+     replay_runs: u64 = 0,
+     /// Per-slot images staged by `setImages` for the next prompt (borrowed until prefill finishes; 0074).
+     slot_images: [16][]const lanes.stream.Image = @splat(&.{}),
++    // A chunked prompt can be suspended between any two image rows. Keep
++    // embeddings per slot, binding only the current slot during its forward.
++    piece_vision: [16]?PromptVision = @splat(null),
+
+     /// A request's admission (kv/sched.zig Admission + the round's spills, with its first admission).
+     pub const Planned = struct { need: u32, hit: ?@import("kv").sessions.store.Hit, spills: []const u32 = &.{}, miss: @import("kv").sessions.store.Miss = .{} };
+@@ -80,6 +83,18 @@
+     }
+
+     const vtable: iface.Target.VTable = .{ .prefill = prefill, .window = window, .keep = keep, .taps = taps, .release = release, .release_checked = releaseChecked, .available = available, .admit = admit, .begin = begin, .piece = piece, .finish = finish, .tail = tail, .pieces = pieces, .replays = replays, .warm = warm, .first_mask = firstMask, .resumed = resumed, .missed = missed, .scored_prompt = scoredPrompt, .images = setImages };
++
++    const PromptVision = struct { ids: []u32, rows: @import("vision_cuda.zig").Rows };
++
++    fn clearVision(t: *GpuTarget, slot: u32) void {
++        if (slot >= t.piece_vision.len) return;
++        t.slot_images[slot] = &.{};
++        if (t.piece_vision[slot]) |*v| {
++            v.rows.deinit();
++            t.f.gpa.free(v.ids);
++            t.piece_vision[slot] = null;
++        }
++    }
+
+     fn setImages(p: *anyopaque, slot: u32, images: []const lanes.stream.Image) anyerror!void {
+         const t = self_(p);
+@@ -274,6 +289,16 @@
+         if (!(t.own_prefill and t.prompt_tail == .verify)) return error.NoPieces;
+         if (t.f.opts.trace) try @import("layer_hash_forward.zig").begin(t.f, slot, ids);
+         _ = t.takeReplayed(slot); // a batched replay of a request that never finished is not this one's
++        const imgs = t.takeImages(slot);
++        if (imgs.len != 0) {
++            const vids = try buildVidIds(t.f.gpa, ids, imgs);
++            errdefer t.f.gpa.free(vids);
++            t.piece_vision[slot] = .{
++                .ids = vids,
++                .rows = try @import("vision_cuda.zig").Rows.fromImages(t.f.runner.d, t.f.runner.stream, imgs, t.f.cfg.hidden),
++            };
++        }
++        errdefer t.clearVision(slot);
+         const planned = t.admission;
+         t.admission = null;
+         try t.onSlot(slot);
+@@ -293,10 +318,17 @@
+         return .{ .at = r.at, .damaged = ss.stats.damaged != before, .miss = r.miss };
+     }
+
+-    fn piece(p: *anyopaque, slot: u32, ids: []const u32, start: u64, end: u64, save: bool) anyerror!void {
++    fn piece(p: *anyopaque, slot: u32, raw: []const u32, start: u64, end: u64, requested_save: bool) anyerror!void {
+         const t = self_(p);
+         try t.onSlot(slot);
+-        if (start == end and save) {
++        const ids = if (t.piece_vision[slot]) |*v| blk: {
++            t.f.vision = &v.rows;
++            break :blk v.ids;
++        } else raw;
++        defer t.f.vision = null;
++        const save = requested_save and t.piece_vision[slot] == null;
++        if (start == end and requested_save) {
++            if (!save) return;
+             // a leaving prompt's finished rows kept as they stand (the lane host: its client left mid-prompt)
+             if (t.f.slot.pos != start or start < ced.session_min or end + 1 > ids.len) return error.NotAChain;
+             if (t.sessions) |ss| _ = try ss.savePrompt();
+@@ -330,6 +362,7 @@
+         const t = self_(p);
+         const bits = t.takeFirst(slot);
+         try t.onSlot(slot);
++        t.clearVision(slot);
+         if (ids.len == 0 or t.f.slot.pos != ids.len - 1) return error.NotAChain;
+         if (pf.state(t.f).mode == .replay and !t.takeReplayed(slot)) {
+             // the decoder replay over the prompt's tail, its taps the drafter's context
+@@ -346,6 +379,11 @@
+     /// A round's pieces of several slots (TF_DSV41_PIECE_RUNS): their encoder passes in one run, then each snapshot.
+     fn pieces(p: *anyopaque, list: []const iface.Target.Piece) anyerror!void {
+         const t = self_(p);
++        // Multi-segment kernels have no per-slot vision binding.
++        for (list) |q| if (t.piece_vision[q.slot] != null) {
++            for (list) |part| try piece(p, part.slot, part.ids, part.start, part.end, part.save);
++            return;
++        };
+         if (list.len > 1 and list.len <= 16 and pf.state(t.f).mode == .replay and t.f.pf_switch != null) {
+             var segs: [16]pf.MultiSeg = undefined;
+             for (list, segs[0..list.len]) |q, *seg| {
+@@ -588,6 +626,7 @@
+     }
+     fn abandon(t: *GpuTarget, slot: u32) void {
+         if (slot >= t.releasing.len) return;
++        t.clearVision(slot); // cancellation or failed prefill
+         t.releasing[slot] = true;
+         t.abandoning[slot] = true;
+         t.completeRelease(slot) catch |e| {
+@@ -606,6 +645,7 @@
+     fn releaseChecked(p: *anyopaque, slot: u32) !void {
+         const t = self_(p);
+         if (slot >= t.releasing.len) return error.Slots;
++        t.clearVision(slot); // cancellation or failed prefill
+         t.releasing[slot] = true;
+         if (!t.defer_release) try t.completeRelease(slot);
+     }
