@@ -1,0 +1,60 @@
+--- a/zig/src/server/fields.zig
++++ b/zig/src/server/fields.zig
+@@ -230,4 +230,15 @@
+ /// ``thinking_fields``: a request's effort and thinking switch where it sets them.
+ pub fn thinkingFields(cx: *Cx, body: Value, levels: []const []const u8) errors.Refused!Thinking {
++    return thinkingFieldsForModel(cx, body, levels, false);
++}
++
++fn numericEffort(s: []const u8) bool {
++    if (s.len == 0 or s.len > 3 or s[0] == '0') return false;
++    for (s) |c| if (!std.ascii.isDigit(c)) return false;
++    const n = std.fmt.parseInt(u8, s, 10) catch return false;
++    return n <= 100;
++}
++
++pub fn thinkingFieldsForModel(cx: *Cx, body: Value, levels: []const []const u8, native_deepseek: bool) errors.Refused!Thinking {
+     var out: Thinking = .{};
+     const raw = body.get("chat_template_kwargs");
+@@ -246,7 +257,11 @@
+     };
+     if (effort) |e| {
+-        if (e != .string or !isEffort(e.string)) return cx.refuse("reasoning_effort must be none, minimal, low, medium, high, xhigh or max");
+-        out.effort = coerceEffort(e.string, levels);
+-        out.enable = !std.mem.eql(u8, e.string, "none");
++        const value = if (e == .string) e.string else if (native_deepseek and e == .int) e.int else "";
++        if (!isEffort(value)) {
++            if (!native_deepseek) return cx.refuse("reasoning_effort must be none, minimal, low, medium, high, xhigh or max");
++            if (!numericEffort(value)) return cx.refuse("reasoning_effort must be a named effort or an integer from 1 to 100");
++        }
++        out.effort = coerceEffort(value, levels);
++        out.enable = !std.mem.eql(u8, value, "none");
+     }
+     if (kw_object) if (enable) |on| {
+--- a/zig/src/server/openai.zig
++++ b/zig/src/server/openai.zig
+@@ -165,5 +165,5 @@
+     if (n > 1 and (logprobs != null or sampling.contains("tool_call_required"))) return cx.refuse("n above 1 cannot be served with logprobs or a required tool call");
+     if (n > 1 and cortheon.engages(srv, cx.a, raw, is_chat, &input)) return cx.refuse("n above 1 is not served by --cortheon's turn loop: send \"cortheon\": false");
+-    const thinking = try fields.thinkingFields(cx, body, srv.effort_levels);
++    const thinking = try fields.thinkingFieldsForModel(cx, body, srv.effort_levels, srv.text.native_deepseek);
+     if (thinking.effort) |e| try sampling.put(cx.a, "reasoning_effort", .{ .string = e });
+     if (thinking.enable) |on| try sampling.put(cx.a, "enable_thinking", .{ .bool = on });
+--- a/zig/src/server/tokens.zig
++++ b/zig/src/server/tokens.zig
+@@ -33,5 +33,5 @@
+         else => |x| return x,
+     };
+-    const thinking = try fields.thinkingFields(cx, body, srv.effort_levels);
++    const thinking = try fields.thinkingFieldsForModel(cx, body, srv.effort_levels, srv.text.native_deepseek);
+     const on = thinking.enable orelse srv.config.enable_thinking;
+     cx.clear_thinking = thinking.clear;
+--- a/zig/src/server/anthropic.zig
++++ b/zig/src/server/anthropic.zig
+@@ -49,5 +49,5 @@
+ /// Rendered like the chat route renders, without generating: the prompt's token count.
+ fn countTokens(srv: *Server, cx: *Cx, chat: Value, client_thinking: bool) errors.Refused!usize {
+-    const thinking = try fields.thinkingFields(cx, chat, srv.effort_levels);
++    const thinking = try fields.thinkingFieldsForModel(cx, chat, srv.effort_levels, srv.text.native_deepseek);
+     const prefill = chat.get("continue_final_message") != null; // a prefill counts the prompt that continues it
+     const on = thinking.enable orelse (srv.config.enable_thinking and !prefill); // as chat.prepare decides it

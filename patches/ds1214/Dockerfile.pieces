@@ -1,0 +1,9 @@
+FROM tensorfold-dsv41:dsv41-mul1-tp2-c2340e605303
+COPY --chmod=755 tensorfold-dsv41 /opt/tensorfold/bin/tensorfold-dsv41
+# Both TP ranks must agree. Allow four long prompts instead of queuing at 32K.
+# Leave half of the time to active decoders while a large prompt is being read.
+ENV TF_DSV41_PREFILL_PIECES=1 TF_DSV41_PREFILL_CONCURRENT=4 \
+    TF_DSV41_PREFILL_SHARE=0.5 TF_DSV41_PROMPT_TAIL=verify \
+    TF_DSV41_GRAPH_FLOOR_GIB=4.5 TF_DSV41_GRAPHS_MAX=24 \
+    TF_DSV41_VISION_ADDR=127.0.0.1:18951 \
+    TF_DSV41_VISION_MAX_IMAGES=50 TF_DSV41_VISION_MAX_ROWS=40000

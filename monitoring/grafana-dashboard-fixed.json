@@ -2001,11 +2001,31 @@
           "legendFormat": "{{alias}} p95",
           "range": true,
           "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "expr": "histogram_quantile(0.50, sum by (alias, host, le) (rate(tensorfold:request_time_per_output_token_seconds_bucket{host=~\"$host\"}[5m])))",
+          "legendFormat": "{{alias}} TPOT p50",
+          "range": true,
+          "refId": "C"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "expr": "histogram_quantile(0.95, sum by (alias, host, le) (rate(tensorfold:request_time_per_output_token_seconds_bucket{host=~\"$host\"}[5m])))",
+          "legendFormat": "{{alias}} TPOT p95",
+          "range": true,
+          "refId": "D"
         }
       ],
       "title": "Inter-Token Latency",
       "type": "timeseries",
-      "description": "Generated tokens/sec per model, engine-side."
+      "description": "vLLM measures individual token intervals. TensorFold reports average time per output token for each completed request (TPOT)."
     },
     {
       "datasource": {
@@ -2109,7 +2129,7 @@
       ],
       "title": "Prefix Cache Hit Ratio",
       "type": "timeseries",
-      "description": "Generated tokens/sec per model, engine-side."
+      "description": "Prefix reuse on engines that expose cache hit counters. TensorFold 1214 does not export these metrics. KV Cache Usage shows occupancy separately."
     },
     {
       "datasource": {
@@ -2207,11 +2227,21 @@
           "legendFormat": "{{alias}} accepted/draft-step",
           "range": true,
           "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "expr": "sum by (alias, host) (rate(tensorfold:mtp_accepted_total{host=~\"$host\"}[5m])) / sum by (alias, host) (rate(tensorfold:decode_rounds_total{host=~\"$host\"}[5m]))",
+          "legendFormat": "{{alias}} accepted/round",
+          "range": true,
+          "refId": "C"
         }
       ],
       "title": "Spec-Decode Acceptance",
       "type": "timeseries",
-      "description": "Acceptance rate (accepted/proposed drafts) and effective accepted tokens per forward pass. Both vLLM (MTP) and SGLang (DSpark) export these \u2014 for SGLang, accept-length already includes the bonus token."
+      "description": "Acceptance rate is the fraction of proposed tokens kept. TensorFold also reports accepted tokens per decode round, including rounds with no drafts."
     },
     {
       "id": 43,
@@ -2266,7 +2296,7 @@
       "id": 44,
       "type": "timeseries",
       "title": "Prompt length (p50 / p95)",
-      "description": "What sizes the KV pool and caps MAX_NUM_SEQS. p95 ~200K tokens means 8 concurrent slots would need ~1.6M against a ~1.1M pool \u2014 which is why the cap is 6.",
+      "description": "Prompt token percentiles over 30 minutes. Concurrent requests share the KV pool.",
       "datasource": {
         "type": "prometheus",
         "uid": "PBFA97CFB590B2093"
@@ -2283,7 +2313,7 @@
             "type": "prometheus",
             "uid": "PBFA97CFB590B2093"
           },
-          "expr": "sparkstation:engine_prompt_len_p50{host=~\"$host\"}",
+          "expr": "sparkstation:engine_prompt_len_p50{host=~\"$host\"} or on (alias, host) histogram_quantile(0.50, sum by (alias, host, le) (rate(tensorfold:request_prompt_tokens_bucket{host=~\"$host\"}[30m])))",
           "legendFormat": "p50 {{alias}}",
           "refId": "A"
         },
@@ -2292,7 +2322,7 @@
             "type": "prometheus",
             "uid": "PBFA97CFB590B2093"
           },
-          "expr": "sparkstation:engine_prompt_len_p95{host=~\"$host\"}",
+          "expr": "sparkstation:engine_prompt_len_p95{host=~\"$host\"} or on (alias, host) histogram_quantile(0.95, sum by (alias, host, le) (rate(tensorfold:request_prompt_tokens_bucket{host=~\"$host\"}[30m])))",
           "legendFormat": "p95 {{alias}}",
           "refId": "B"
         }

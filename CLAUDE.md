@@ -28,6 +28,7 @@ Switch profiles with `sparkstation stop && sparkstation start -d --profile <name
 - **generic**: qwen-flash-next, bge-m3, clip-vit, face-detect, gemma4-2b, reflex — daily driver
 - **voice**: generic + voicecascade on worker2 (also on demand: `sparkstation models start voicecascade -p voice`)
 - **deep**: GLM-5.3-Flash on the native GLM 1104 recipe (both workers) + aux on primary
+- **deepseek** runs [DeepSeek V4.1 Flash 1214](patches/ds1214/README.md) on both workers with the same auxiliary services as deep. Check memory alerts before using this profile.
 - **image-indexing**: batch photo intake (vLLM+MTP concurrency recipe)
 
 ## Sparkstation Console
@@ -162,8 +163,8 @@ extra_body={"chat_template_kwargs": {"enable_thinking": False}}
 extra_body={"reasoning": False}
 
 # Level. Send the OpenAI spelling; the gateway maps it into the model's own
-# vocabulary (current driver: low | medium | xhigh; high -> xhigh,
-# unrecognized -> medium).
+# vocabulary. DeepSeek 1214 numeric preserves all six named levels.
+# GLM supports low, high and max. Its medium maps to high and xhigh to max.
 extra_body={"reasoning_effort": "low"}    # brief
 extra_body={"reasoning_effort": "high"}   # deep — size max_tokens 16K+
 ```

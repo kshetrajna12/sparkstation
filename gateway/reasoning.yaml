@@ -49,6 +49,16 @@ dialects:
   # DFlash2 build (if the daily driver is swapped back to it).
   - match: "DFlash2"
     dialect: qwen_thinking
+  # The numeric build exposes the encoder's 1-100 range over HTTP.
+  # Keep DeepSeek's low/high/max anchors and interpolate the extra UI levels.
+  - match: "deepseek-v4.1-flash-1214-numeric"
+    dialect: deepseek_v41_numeric
+    effort_aliases: {minimal: 25, min: 25, low: 50, medium: 63, mid: 63, high: 75, default: 75, xhigh: 88, max: 100, maximum: 100}
+  # Stock TensorFold accepts named levels only. Keep its native semantics.
+  - match: "deepseek-v4.1-flash-1214"
+    dialect: deepseek_v41
+    efforts: [minimal, low, medium, high, xhigh, max]
+    effort_aliases: {maximum: max, default: high}
   # Legacy DeepSeek-V4-Flash (manual revival) — retain its reasoning handling.
   - match: "deepseek"
     dialect: passthrough

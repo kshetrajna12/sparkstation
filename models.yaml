@@ -143,6 +143,26 @@ models:
       launch_timeout_seconds: 2700
       head_container: "deepseek-v4-flash-vllm-dspark-1"
 
+  # DeepSeek 1214 with TensorFold numeric effort. See patches/ds1214/.
+  # Point dspark_dir at the absolute path of patches/ds1214 in the local overlay.
+  ds1214:
+    name: "DeepSeek-V4.1-Flash-1214-numeric"
+    backend: dspark
+    model_type: chat
+    vision_default: true
+    host: worker1
+    quantization: "none"  # EXL3 2.92 bpw managed by the stack
+    memory_gb: 116
+    auto_suspend_enabled: false
+    extra_args:
+      dspark_dir: "~/ds1214-deploy"
+      start_script: "start.sh"
+      stop_script: "stop.sh"
+      health_script: "health.sh"
+      head_container: "ds1214-tf"
+      port: 8019
+      launch_timeout_seconds: 2400
+
   glm5.3-flash:
     # DEEP-PROFILE CHAT (2026-11-07): native GLM 1104 recipe, replacing
     # the Python TensorFold v0.6.0 deployment retained at worker1:~/glm-tf.
@@ -622,6 +642,16 @@ profiles:
     clip-vit: {}
     face-detect: {}
     reflex: {}       # decision model (base spec host: primary)
+
+  # Alternative to deep, with the same primary services. GLM stays available via deep.
+  deepseek:
+    ds1214:
+      default: true
+    gemma4-2b: {}
+    bge-m3: {}
+    clip-vit: {}
+    face-detect: {}
+    reflex: {}
 
   # Single-node development / production / inference — chat only on primary,
   # matches pre-cluster defaults.
