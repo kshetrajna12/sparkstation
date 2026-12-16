@@ -48,3 +48,59 @@ Sparky sends top-level effort. OMP can send nested effort. A boolean-only client
 ```
 
 Set `thinkingLevelMap.minimal` to `minimal` and `thinkingLevelMap.max` to `max` to preserve both endpoints.
+
+## Opt-in v3 trial
+
+The default remains v2. Build the candidate on the primary with
+`patches/ds1214/build.sh /path/to/prepared-mia-checkout v3`. Retain the v2
+vision image. The v3 rank image adds output instrumentation, enables session
+reuse with four slots, caps idle snapshots at eight and targets a 33% prefill
+share during competing decode. The share is a scheduler target. Long uncached
+prompts can take longer when another stream is generating. The existing memory
+floors and pool size stay in place.
+
+TensorFold labels multi-slot sessions as unverified on hardware. The candidate
+uses the existing recipe's disk tier with a separate private directory
+`~/.cache/ds1214-v3-sessions` on each worker and an 8 GiB budget per rank.
+Treat saved state as sensitive. It can persist across restarts. Cache matching
+is by token prefix across clients on the shared engine. Image prompts bypass
+lookup and snapshotting in the chunked scheduler.
+
+### During a maintenance window
+
+1. Drain traffic and stop the supervised model. Check both workers for free
+   disk space and confirm the old rank and vision images remain available.
+2. Run `patches/ds1214/deploy-ranks.sh v3` from the primary. It verifies the
+   same executable on both nodes. After both succeed, set the local selector
+   with `touch .cache/ds1214-use-v3` and start DeepSeek through the supervisor.
+3. Verify health, both rank logs, the session store, memory on both nodes and
+   the two metrics `tensorfold:output_tokens_last_second` and
+   `tensorfold:prompt_tokens_cached_total`. Verify the stock launch environment
+   has not overridden the candidate's scheduler and session settings.
+4. With traffic still drained, run
+   `PYTHONPATH=. .venv/bin/python patches/ds1214/check-cache.py` followed by
+   the sharing and vision checks above. Inspect per-request timings, cache
+   restores and both ranks for errors. Repeat a long-context case and test
+   cancellation before allowing normal traffic. A cache hit alone cannot
+   establish correctness.
+5. Roll back on wrong answers, unstable memory, missing restores or a stall.
+   Stop the supervised model, remove only the v3 selector, then restart and
+   verify v2. The v2 images and cache directories are separate. Removing the
+   selector does not erase saved state.
+
+### Monitoring
+
+Use a dedicated one-second Prometheus scrape job named `sparkstation-output`
+in homecloud-infra. Discover only ds1214 and retain only
+`tensorfold:output_tokens_last_second`. Keep the regular backend job for
+all other counters. Verify the extra scrape does not duplicate backend
+counters or introduce scrape timeouts before publishing the dashboard.
+Back up the current dashboard and Prometheus config before changing either.
+
+The gauge counts chat tokens as batches are committed across streams,
+including reasoning tokens, in the preceding complete monotonic second.
+Partial seconds can have smaller totals. Sampling jitter can miss or repeat
+a bucket. The chart uses the latest sample at one-second resolution and
+the highest one-second sample in each wider display interval. Refresh cadence
+controls when the browser updates. The adjacent throughput panel still
+includes idle time and attributes TensorFold tokens at completion.

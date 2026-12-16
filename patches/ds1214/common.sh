@@ -13,7 +13,9 @@ PY
 )
 mapfile -t nodes <<< "$targets"
 ssh_cmd=(ssh -o BatchMode=yes -o ConnectTimeout=4)
-rank_image=tensorfold-dsv41:sparkstation-1214-pieces-v2
+rank_version=v2
+if [[ -f "$root/.cache/ds1214-use-v3" ]]; then rank_version=v3; fi
+rank_image=tensorfold-dsv41:sparkstation-1214-pieces-$rank_version
 vision_image=tensorfold-dsv41:sparkstation-1214-effort-v2
 vision_dir="$root/.cache/ds1214-vision"
 vision_container=sparkstation-ds1214-vision
