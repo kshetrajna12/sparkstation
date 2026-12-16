@@ -1528,7 +1528,7 @@
           "custom": {
             "axisCenteredZero": false,
             "axisColorMode": "text",
-            "axisLabel": "",
+            "axisLabel": "tokens/s",
             "axisPlacement": "auto",
             "barAlignment": 0,
             "drawStyle": "line",
@@ -1539,7 +1539,7 @@
               "viz": false,
               "legend": false
             },
-            "lineInterpolation": "linear",
+            "lineInterpolation": "stepAfter",
             "lineWidth": 2,
             "pointSize": 5,
             "scaleDistribution": {
@@ -1565,7 +1565,8 @@
               }
             ]
           },
-          "unit": "none"
+          "unit": "none",
+          "min": 0
         },
         "overrides": []
       },
@@ -1582,7 +1583,8 @@
           "displayMode": "list",
           "placement": "bottom",
           "calcs": [
-            "lastNotNull"
+            "last",
+            "max"
           ]
         },
         "tooltip": {
@@ -1597,15 +1599,18 @@
             "type": "prometheus",
             "uid": "PBFA97CFB590B2093"
           },
-          "expr": "sparkstation:engine_generation_tokens_per_second{host=~\"$host\"}",
-          "legendFormat": "{{alias}} tok/s",
+          "expr": "(last_over_time(tensorfold:output_tokens_last_second{job=\"sparkstation-output\",host=~\"$host\"}[$__interval]) and on() (vector($__interval_ms) <= 1000)) or max_over_time(tensorfold:output_tokens_last_second{job=\"sparkstation-output\",host=~\"$host\"}[$__interval])",
+          "legendFormat": "{{alias}} output",
           "range": true,
-          "refId": "A"
+          "refId": "A",
+          "interval": "1s"
         }
       ],
-      "title": "Engine Generation Throughput",
+      "title": "DeepSeek output per second",
       "type": "timeseries",
-      "description": "Generated tokens/sec per model, engine-side."
+      "description": "Tokens committed across all chat streams in each complete second, including reasoning. Zero during idle and prompt-only seconds. Gaps mean missing samples. Wider time ranges show the highest one-second count in each display interval.",
+      "interval": "1s",
+      "maxDataPoints": 4000
     },
     {
       "datasource": {
@@ -1705,9 +1710,9 @@
           "refId": "B"
         }
       ],
-      "title": "Prompt vs Generation Throughput",
+      "title": "Prompt and output throughput \u00b7 5 min average",
       "type": "timeseries",
-      "description": "Generated tokens/sec per model, engine-side."
+      "description": "All models. Includes idle time and input processing. TensorFold credits completed requests here. Use the one-second graph for bursts."
     },
     {
       "datasource": {
@@ -2125,11 +2130,21 @@
           "legendFormat": "{{alias}} prompt tokens cached",
           "range": true,
           "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "expr": "rate(tensorfold:prompt_tokens_cached_total{host=~\"$host\"}[5m]) / (rate(tensorfold:prompt_tokens_total{host=~\"$host\"}[5m]) > 0)",
+          "legendFormat": "{{alias}} restored tokens",
+          "range": true,
+          "refId": "C"
         }
       ],
       "title": "Prefix Cache Hit Ratio",
       "type": "timeseries",
-      "description": "Prefix reuse on engines that expose cache hit counters. TensorFold 1214 does not export these metrics. KV Cache Usage shows occupancy separately."
+      "description": "TensorFold reports the share of prompt tokens restored from cache over five minutes. No sample when caching is disabled or no prompts finished."
     },
     {
       "datasource": {

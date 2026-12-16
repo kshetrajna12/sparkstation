@@ -1,0 +1,47 @@
+--- a/zig/src/server/metrics.zig
++++ b/zig/src/server/metrics.zig
+@@ -54,6 +54,14 @@
+     phases: bool = false, // TENSORFOLD_PHASE_METRICS=1: the queue histogram renders
+     requests: std.ArrayList(struct { key: []const u8, status: u16, count: u64 }) = .empty,
+
++    output: @import("output_seconds.zig") = .{},
++
++    pub fn committed(m: *Metrics, io: std.Io, tokens: u64) void {
++        m.mutex.lockUncancelable(io);
++        defer m.mutex.unlock(io);
++        m.output.add(@import("clock.zig").nowNs(io), tokens);
++    }
++
+     pub fn deinit(m: *Metrics) void {
+         for (m.requests.items) |r| m.gpa.free(r.key);
+         m.requests.deinit(m.gpa);
+@@ -174,9 +182,11 @@
+     /// The scrape body, ending in a newline.
+     pub fn render(m: *Metrics, io: std.Io, w: *std.Io.Writer, status: api.Status, streams: []const u32, info: api.Info, memory: ?api.Memory, window: u32) !void {
+         var snap: Metrics = undefined;
++        var output_tokens: u64 = 0;
+         const requests = blk: {
+             m.mutex.lockUncancelable(io);
+             defer m.mutex.unlock(io);
++            output_tokens = m.output.read(@import("clock.zig").nowNs(io));
+             snap = m.*;
+             break :blk try m.gpa.dupe(@TypeOf(m.requests.items[0]), m.requests.items);
+         };
+@@ -191,6 +201,7 @@
+             try family(w, "requests_total", "counter", "HTTP replies by API key label and status.");
+             for (requests) |r| try w.print("{s}requests_total{{key=\"{s}\",status=\"{d}\"}} {d}\n", .{ prefix, r.key, r.status, r.count });
+         }
++        try gauge(w, "output_tokens_last_second", "gauge", "Chat tokens committed in the last complete second across all streams.", output_tokens);
+         try gauge(w, "requests_running", "gauge", "Requests in prefill or decode.", status.running);
+         try gauge(w, "requests_waiting", "gauge", "Requests queued or held until a lane is free.", status.waiting);
+         try gauge(w, "generation_tokens_running", "gauge", "Generated tokens held by live streams.", status.generation_tokens);
+--- a/zig/src/server/chat_generation.zig
++++ b/zig/src/server/chat_generation.zig
+@@ -155,6 +155,7 @@
+         const arrived = nowNs(g.srv.io);
+         if (g.first_ns == null) g.first_ns = arrived;
+         g.last_ns = arrived;
++        g.srv.metrics.committed(g.srv.io, landed);
+         const sink = g.sink orelse return;
+         if (sink.tokens) |tokens| {
+             tokens(sink.ctx, g.collected.items.len - landed, chunk[0..landed]) catch {
