@@ -1271,14 +1271,34 @@
             "uid": "PBFA97CFB590B2093"
           },
           "expr": "histogram_quantile(0.95, sum by (alias, le) (rate(sparkstation_gateway_ttft_seconds_bucket[5m])))",
-          "legendFormat": "{{alias}} \u00b7 TTFT p95",
+          "legendFormat": "{{alias}} \u00b7 first byte p95",
           "range": true,
           "refId": "C"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "expr": "histogram_quantile(0.95, sum by (alias, le) (rate(sparkstation_gateway_stream_seconds_bucket{phase=\"generated\"}[5m])))",
+          "legendFormat": "{{alias}} \u00b7 first generated p95",
+          "range": true,
+          "refId": "D"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "expr": "histogram_quantile(0.95, sum by (alias, le) (rate(sparkstation_gateway_stream_seconds_bucket{phase=\"visible\"}[5m])))",
+          "legendFormat": "{{alias}} \u00b7 first visible p95",
+          "range": true,
+          "refId": "E"
         }
       ],
-      "title": "Request Latency (gateway, p50/p95 + TTFT p95)",
+      "title": "Gateway latency \u00b7 total, first byte, first generated and first visible",
       "type": "timeseries",
-      "description": "End-to-end latency incl. streaming, plus time-to-first-token, per alias. From the gateway proxy."
+      "description": "Five-minute latency percentiles. First byte includes headers-only SSE events. Generated includes reasoning and tool deltas. Visible starts with nonblank answer text and excludes tool-only streams. Metrics update at stream close."
     },
     {
       "datasource": {

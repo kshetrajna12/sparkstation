@@ -208,6 +208,8 @@ class _StreamFacts:
                 self.chars[key] += len(value)
                 self.deltas[key] += 1
                 self._mark("first_content" if key == "content" else "first_reasoning")
+                if key == "content" and value.strip():
+                    self._mark("first_visible")
                 seen += key != "content"
         if seen == 2:
             self.deltas["reasoning_both"] += 1
@@ -346,7 +348,7 @@ def split_delta_line(line: bytes) -> list:
         return [line]
 
 
-async def normalize_sse(chunks: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
+async def normalize_sse(chunks: AsyncIterator[bytes], *, observer=None) -> AsyncIterator[bytes]:
     """Line-buffer a raw SSE byte stream and apply split_delta_line to each
     complete line. Partial lines are held until their newline arrives; whatever
     remains at EOF is flushed untouched.
@@ -407,3 +409,8 @@ async def normalize_sse(chunks: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
         raise
     finally:
         _emit(facts, outcome, stage, error, len(buf))
+        if observer is not None:
+            try:
+                observer(facts.ms, facts.usage or {})
+            except Exception:
+                pass  # Telemetry must never break delivery or cleanup.

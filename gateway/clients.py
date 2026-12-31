@@ -223,6 +223,9 @@ class Registry:
         )
 
     # ── resolution ──────────────────────────────────────────────────────────
+    def registered(self, key: Optional[str]) -> Optional[Client]:
+        return self._by_key.get(key) if key else None
+
     def resolve(self, key: Optional[str]) -> Optional[Client]:
         """Map an API key to a Client. Returns None only when enforce_auth is on
         and the key is unknown (caller should 401). Otherwise falls back to the

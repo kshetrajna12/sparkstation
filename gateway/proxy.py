@@ -37,6 +37,7 @@ from prometheus_client import (
     generate_latest,
 )
 
+from gateway.capabilities import describe, diagnostics, runtime_identity
 from gateway.clients import (
     DENY_UNKNOWN_KEY,
     Registry,
@@ -122,6 +123,39 @@ TTFT = Histogram(
     ["alias"],
     buckets=[0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30],
 )
+
+STREAM_TIMING = Histogram(
+    "sparkstation_gateway_stream_seconds", "Chat SSE timings from gateway admission",
+    ["alias", "phase"], buckets=[.05, .1, .25, .5, 1, 2, 5, 10, 20, 30, 45, 60, 120, 300])
+STREAM_TOKENS = Counter(
+    "sparkstation_gateway_stream_tokens", "Chat SSE reported usage, when available",
+    ["alias", "kind"])
+
+
+def _stream_observer(alias, header_seconds):
+    def observe(ms, usage):
+        times = {k: header_seconds + ms[k] / 1000 for k in
+                 ("first_content", "first_reasoning", "first_tool") if k in ms}
+        if times:
+            STREAM_TIMING.labels(alias, "generated").observe(min(times.values()))
+        if "first_visible" in ms:
+            STREAM_TIMING.labels(alias, "visible").observe(header_seconds + ms["first_visible"] / 1000)
+        if "first_tool" in times:
+            STREAM_TIMING.labels(alias, "tool").observe(times["first_tool"])
+        if "first_reasoning" in times:
+            ends = [v for k, v in times.items() if k != "first_reasoning" and v >= times["first_reasoning"]]
+            if ends:
+                STREAM_TIMING.labels(alias, "reasoning").observe(min(ends) - times["first_reasoning"])
+        prompt, cached = usage.get("prompt_tokens"), usage.get("cached_tokens")
+        if cached is not None and prompt is not None and 0 <= cached <= prompt:
+            STREAM_TOKENS.labels(alias, "cached").inc(cached)
+            STREAM_TOKENS.labels(alias, "fresh").inc(prompt - cached)
+        for kind in ("reasoning", "completion"):
+            n = usage.get(kind + "_tokens")
+            if n is not None:
+                STREAM_TOKENS.labels(alias, kind).inc(n)
+    return observe
+
 
 RESUMES_TOTAL = Counter(
     "sparkstation_gateway_autoresume_total",
@@ -278,8 +312,10 @@ async def _get_models() -> list:
     if now - _models_cache["ts"] > _MODELS_CACHE_TTL:
         try:
             r = await supervisor_client.get("/models/detailed")
+            r.raise_for_status()
             _models_cache["models"] = r.json().get("models", [])
-            _models_cache["ts"] = now
+            _models_cache["executions"] = {}
+            _models_cache["ts"] = time.monotonic()
         except Exception as e:
             logger.warning(f"Supervisor model lookup failed: {e}")
     return _models_cache["models"]
@@ -288,6 +324,8 @@ async def _get_models() -> list:
 def _find_model(models: list, alias: str) -> Optional[dict]:
     for m in models:
         if m.get("alias") == alias or m.get("model_name") == alias:
+            return m
+        if alias == "vision" and m.get("is_vision"):
             return m
         if alias == "default" and m.get("is_default"):
             return m
@@ -396,6 +434,47 @@ async def _ensure_available(alias: str) -> Optional[Response]:
     )
 
 
+def _execution(alias, policy):
+    if time.monotonic() - _models_cache["ts"] > _MODELS_CACHE_TTL:
+        return None
+    # LiteLLM reads YAML only at startup. Don't advertise a staged route
+    # while the previous blue/green worker is still accepting requests.
+    try:
+        if os.path.getmtime(LITELLM_PORT_FILE) < reasoning._litellm_mtime:
+            return None
+    except FileNotFoundError:
+        pass
+    if not reasoning.served_name(alias):
+        return None
+    cache = _models_cache.setdefault("executions", {})
+    key = (alias, policy.reasoning, reasoning._litellm_mtime, reasoning._cfg_mtime)
+    if key not in cache:
+        profile = reasoning.profiles.get(reasoning.served_name(alias), {})
+        cache[key] = describe(alias, reasoning, _find_model(_models_cache["models"], alias),
+                              policy.reasoning, runtime_identity(profile.get("runtime")))
+    return cache[key]
+
+
+@app.get("/v1/models/{alias}/capabilities")
+async def capabilities(alias: str, request: Request):
+    policy = clients.registered(extract_key(request.headers))
+    if policy is None:
+        return JSONResponse({"error": {"type": "invalid_api_key"}}, 401)
+    if not policy.allows_model(alias):
+        return JSONResponse({"error": {"type": "model_not_allowed"}}, 403)
+    await _get_models()
+    info = _execution(alias, policy)
+    if not info:
+        if not reasoning.served_name(alias) and not _find_model(_models_cache["models"], alias):
+            return JSONResponse({"error": {"type": "model_not_found"}}, 404)
+        return JSONResponse({"error": {"type": "model_unavailable"}}, 503, headers={"Retry-After": "2"})
+    headers = {"ETag": '"' + info["generation"] + '"', "Cache-Control": "private, no-cache",
+               "Vary": "Authorization, X-API-Key"}
+    if request.headers.get("if-none-match") == headers["ETag"]:
+        return Response(status_code=304, headers=headers)
+    return JSONResponse(info, headers=headers)
+
+
 @app.api_route("/{path:path}", methods=["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"])
 async def forward(request: Request, path: str):
     body = await request.body()
@@ -413,26 +492,18 @@ async def forward(request: Request, path: str):
         except Exception as e:
             return JSONResponse(status_code=502, content={"error": {"message": f"Upstream gateway error: {e}", "type": "bad_gateway"}})
 
-    # Resolve the client up front — its reasoning default is applied before
-    # dialect normalization below.
+    # Explicit intent overrides this client’s configured default.
     policy = clients.resolve(extract_key(request.headers))
 
-    # Extract the model alias from JSON bodies on /v1/* (chat, embeddings, ...)
-    # and, for chat, apply the client's reasoning default then normalize the
-    # thinking controls to the backend's dialect.
+    # Parse once. Resolve the dialect after the last await before dispatch.
     alias = "none"
     parsed = None
     if request.method == "POST" and path.startswith("v1/") and body:
         try:
             parsed = json.loads(body)
             alias = parsed.get("model") or "none"
-            if alias != "none" and path.endswith("chat/completions") and isinstance(parsed, dict):
-                dialect, efforts, effort_aliases = reasoning.policy_for(alias)
-                if dialect != "passthrough":
-                    if policy is not None:
-                        apply_client_reasoning(parsed, policy.reasoning)
-                    normalize_reasoning(parsed, dialect, efforts, effort_aliases)
-                    body = json.dumps(parsed).encode()
+            if not isinstance(alias, str):
+                return JSONResponse({"error": {"type": "invalid_model"}}, 400)
         except (json.JSONDecodeError, AttributeError):
             pass
 
@@ -481,6 +552,23 @@ async def forward(request: Request, path: str):
             CLIENT_REQUESTS.labels(client=policy.name, alias=alias, code=str(short_circuit.status_code)).inc()
             REQUESTS_TOTAL.labels(alias=alias, method=request.method, code=str(short_circuit.status_code)).inc()
             return short_circuit
+
+    extra_headers = {}
+    if path.endswith("chat/completions") and isinstance(parsed, dict) and alias != "none":
+        info = _execution(alias, policy)
+        expected = request.headers.get("x-sparkstation-if-generation")
+        if expected is not None and (not info or info["generation"] != expected):
+            return JSONResponse({"error": {"type": "generation_changed"}}, 409)
+        if info:
+            extra_headers["X-SparkStation-Generation"] = info["generation"]
+        native = reasoning.policy_for(alias)
+        if native[0] != "passthrough":
+            apply_client_reasoning(parsed, policy.reasoning)
+            normalize_reasoning(parsed, *native)
+            body = json.dumps(parsed).encode()
+        if request.headers.get("x-sparkstation-diagnostics") == "1":
+            extra_headers.update(diagnostics(parsed, policy.name,
+                                             request.headers.get("x-sparkstation-prefix-messages")))
 
     # Rate / concurrency limits (counters committed here; released in stream()).
     admitted, reason, retry_after = policy.admit(alias, time.monotonic())
@@ -569,7 +657,7 @@ async def forward(request: Request, path: str):
             stage = previous_stage
 
         try:
-            headers = {k: v for k, v in request.headers.items() if k.lower() not in HOP_BY_HOP}
+            headers = {k: v for k, v in request.headers.items() if k.lower() not in HOP_BY_HOP and not k.lower().startswith("x-sparkstation-")}
             if direct_url:
                 # Backend-direct: the gateway key stays at the gateway.
                 headers.pop("authorization", None)
@@ -596,13 +684,17 @@ async def forward(request: Request, path: str):
                 return
 
             code = str(upstream.status_code)
-            response_headers = {k: v for k, v in upstream.headers.items() if k.lower() not in HOP_BY_HOP}
+            response_headers = {k: v for k, v in upstream.headers.items() if k.lower() not in HOP_BY_HOP and not k.lower().startswith("x-sparkstation-")}
+            response_headers.update(extra_headers)
             stage = "upstream_body"
             # Keep the existing SSE normalization and byte passthrough semantics.
             is_chat_sse = path.endswith("chat/completions") and upstream.headers.get(
                 "content-type", ""
             ).lower().startswith("text/event-stream")
-            upstream_iter = normalize_sse(upstream.aiter_raw()) if is_chat_sse else upstream.aiter_raw()
+            upstream_iter = upstream.aiter_raw()
+            if is_chat_sse:
+                observe = _stream_observer(alias, time.perf_counter() - start)
+                upstream_iter = normalize_sse(upstream_iter, observer=observe)
 
             async def stream():
                 first = True

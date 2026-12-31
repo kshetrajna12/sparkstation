@@ -104,3 +104,84 @@ a bucket. The chart uses the latest sample at one-second resolution and
 the highest one-second sample in each wider display interval. Refresh cadence
 controls when the browser updates. The adjacent throughput panel still
 includes idle time and attributes TensorFold tokens at completion.
+
+## Mia v1.4.5 with SparkStation v4
+
+This deployment uses the same 1214 mul1 checkpoint, TensorFold revision, stock
+runtime libraries, AOT assets and node configuration as v3. The pinned Mia
+revision is `e3571c7a4017cc47455e8a69ea9649f9c5df6448`. Both TP executables
+must be upgraded together. Mia now handles chunked image prefill and image
+cache keys. We retain the numeric effort patch, output counter, constant-field
+handling and adjacent duplicate frame removal.
+
+From the primary, with v3 still running and the pinned Mia checkout available
+at `$kit`, prepare the new scripts and images without selecting them.
+
+```sh
+patches/ds1214/build-v4.sh "$kit"
+patches/ds1214/stage-v4.sh "$kit"
+patches/ds1214/deploy-ranks.sh v4
+```
+
+Staging creates a separate `~/ds1214-v4` on worker1 and copies the local node
+settings from `~/ds1214/scripts/local.sh`. It expects a fresh destination.
+v4 uses separate private session directories on both workers with an 8 GiB
+disk budget each. It keeps the 1,114,112-token shared pool, four slots,
+1M per-stream ceiling, 2.5 GiB hard floor and 3 GiB serving reserve.
+Pacing is off so the gateway receives tokens as they are generated.
+
+During a drained maintenance window, stop ds1214 through the supervisor
+**before** changing any selector. Keep the v3 selector in place, create
+`.cache/ds1214-use-v4` and start ds1214 with the deepseek profile. The v4
+launcher starts the warmed vision encoder on worker1 (rank 0) by default.
+If that arrangement lacks memory, stop the stack and also create
+`.cache/ds1214-primary-vision` to use the primary encoder and SSH tunnel
+with the v4 ping protocol. That path requires the v3 vision shard and index.
+Run the health, cache, sharing and vision checks after startup. Compare the
+same benchmark prompts and check Grafana for output and restored tokens.
+To revert, stop v4, remove the v4 and placement selectors, and start v3.
+
+On the December 17 installation both selectors are present. Keep primary vision
+selected on this cluster. With vision warmed on worker1, two launches measured
+5.26 and 5.31 GiB available after boot, below the required 5.5 GiB. Moving the
+encoder to the primary left 7.45 GiB on worker1 at boot. These are local
+measurements, not guarantees for another machine or sustained workloads.
+
+## December 31 candidate (v5)
+
+This is a local build of [Mia v1.7.2](https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks/releases/tag/v1.7.2)
+at `308cad0fea33d3fddb29c8f4a483b84fa8ae1882`. It uses the v4 builder and
+existing runtime layers, both updated TensorFold executables, the v1.7.2
+launcher, engine patches and vision sources, and SparkStation's numeric,
+metrics and vision fixes. Keep the existing prepared assets and model. This
+is not a stock upstream container upgrade.
+
+From the repository root, set KIT to the recipe checkout at v1.7.2 and
+BUILDER to a checkout containing the v1.4.5 commit. A full clone can serve
+both. The stage command expects a new worker directory. Confirm the site
+local.sh disables EXPERT_TOPP, points at the existing weights and names the
+correct peer. Level 1 keeps piecewise prefill and does not request level 2
+pruning. Inspect the actual rank environment since local.sh can override
+settings. Keep the existing guardrails, primary encoder and separate session
+directories. The primary requires the previously staged vision weights.
+
+```bash
+patches/ds1214/build-v4.sh "$KIT" "$BUILDER"
+patches/ds1214/stage-v4.sh "$KIT" v5
+patches/ds1214/deploy-ranks.sh v5
+# Only during an idle maintenance window, with v4 already selected underneath
+sparkstation models stop ds1214 --no-gateway-refresh
+touch .cache/ds1214-primary-vision .cache/ds1214-use-v5
+sparkstation models start ds1214 --profile deepseek
+patches/ds1214/health.sh
+PYTHONPATH=. .venv/bin/python patches/ds1214/check-cache.py
+PYTHONPATH=. .venv/bin/python patches/ds1214/check-sharing.py
+PYTHONPATH=. .venv/bin/python patches/ds1214/check-vision.py
+.venv/bin/python -m gateway.qualify --alias default --summary /tmp/qualification.json
+```
+
+Rollback by stopping ds1214 before removing only the v5 selector, then
+starting the same profile. Keep the v4 selector and primary vision flag.
+The launcher records the observed rank image digest and the installed HF
+metadata revision for capability discovery. See the
+[chat contract](../../gateway/INFERENCE.md) for monitoring and interpretation.

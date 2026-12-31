@@ -147,6 +147,7 @@ models:
   # Point dspark_dir at the absolute path of patches/ds1214 in the local overlay.
   ds1214:
     name: "DeepSeek-V4.1-Flash-1214-numeric"
+    vision: true
     backend: dspark
     model_type: chat
     vision_default: true

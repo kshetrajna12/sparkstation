@@ -37,8 +37,8 @@ def test_peak_and_idle(tmp_path):
     subprocess.run(["promtool", "test", "rules", str(path)], check=True)
 
 
-@pytest.mark.parametrize("version", ["v2", "v3"])
-def test_candidate_is_opt_in(tmp_path, version):
+@pytest.mark.parametrize("version,primary", [("v2", True), ("v3", True), ("v4", False), ("v4", True), ("v5", True), ("v5", False)])
+def test_candidate_is_opt_in(tmp_path, version, primary):
     scripts = tmp_path / "patches" / "ds1214"
     scripts.mkdir(parents=True)
     for name in ["common.sh", "start.sh"]:
@@ -48,18 +48,33 @@ def test_candidate_is_opt_in(tmp_path, version):
     for path, body in [
         (fake / "python", "echo first; echo second"),
         (fake / "ssh", 'echo "$@"'),
-        (scripts / "vision.sh", "exit 0"),
+        (scripts / "runtime.sh", "exit 0"),
+        (scripts / "vision.sh", 'echo "primary $1"'),
         (scripts / "health.sh", "if [[ ! -e seen ]]; then touch seen; exit 1; fi"),
     ]:
         path.write_text("#!/bin/bash\n" + body + "\n")
         path.chmod(0o755)
-    if version == "v3":
+    if version != "v2":
         (tmp_path / ".cache").mkdir()
         (tmp_path / ".cache/ds1214-use-v3").touch()
+        (tmp_path / f".cache/ds1214-use-{version}").touch()
+    if version in ("v4", "v5") and primary:
+        (tmp_path / ".cache/ds1214-primary-vision").touch()
     output = subprocess.check_output(
         ["bash", str(scripts / "start.sh")], cwd=tmp_path,
         env={"PATH": f"{fake}:/usr/bin:/bin"}, text=True,
     )
     assert f"IMAGE=tensorfold-dsv41:sparkstation-1214-pieces-{version}" in output
-    assert ("SESSIONS=1" in output) == (version == "v3")
-    assert output.count("mkdir -p -m 700") == (2 if version == "v3" else 0)
+    assert ("SESSIONS=1" in output) == (version != "v2")
+    assert output.count("mkdir -p -m 700") == (2 if version != "v2" else 0)
+    if version != "v2":
+        assert f"mkdir -p -m 700 ~/.cache/ds1214-{version}-sessions" in output
+    assert ("primary start" in output) == primary
+    assert f"VISION={int(not primary)} " in output
+    if version in ("v4", "v5"):
+        assert f"cd ~/ds1214-{version}" in output
+        assert ("PREFILL_FAST=1 " in output) == (version == "v5")
+        assert "SERVE_DIP_GIB=3" in output and "VISION_WARMUP=1" in output
+        assert "MEMGUARD_GIB=2.5" in output and "POOL_TOKENS=1114112" in output
+    else:
+        assert "VISION=0 " in output
