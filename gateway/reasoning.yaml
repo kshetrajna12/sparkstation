@@ -11,8 +11,7 @@
 #
 # Dialects (see gateway/reasoning.py):
 #   qwen_enable_thinking  on/off via chat_template_kwargs.enable_thinking (bool),
-#                         level via TOP-LEVEL reasoning_effort. (SGLang Qwen3.8
-#                         NVFP4 build — the current daily driver.)
+#                         level via chat_template_kwargs.reasoning_effort.
 #   qwen_thinking         on/off via chat_template_kwargs.thinking (bool),
 #                         level via reasoning_effort INSIDE chat_template_kwargs.
 #                         (Qwen3.8 DFlash2 build.)
@@ -65,3 +64,31 @@ dialects:
 
 # Anything not matched above: don't touch the request.
 default: passthrough
+
+# Exact served names only. A legacy substring match is not capability evidence.
+profiles:
+  DeepSeek-V4.1-Flash-1214-numeric:
+    backend: dspark
+    runtime: ds1214
+    backend_default: high
+    effort_mode: prompt_hint
+    numeric_range: [1, 100]
+    reasoning: true
+    can_disable: true
+    tools: true
+    parallel_tools: true
+    inputs: [text, image, video]
+    streaming: true
+    separate_reasoning: true
+    prompt_cache:
+      prefix_reuse: true
+      cached_token_usage: true
+      eviction_reason: false
+      limitations: [best_effort, shared_capacity, exact_token_prefix, no_residency_guarantee]
+  glm-5.3-flash:
+    reasoning: true
+    can_disable: true
+  qwen-flash-next: &flash_next
+    reasoning: true
+    can_disable: true
+  qwen3.8-flash-next: *flash_next

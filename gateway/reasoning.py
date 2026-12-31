@@ -69,16 +69,15 @@ def _map_effort(effort, allowed, aliases) -> Optional[str]:
         return e
     mapped = (aliases or {}).get(e) or _DEFAULT_EFFORT_ALIASES.get(e)
     if mapped in allowed:
-        logger.info(f"reasoning_effort {effort!r} -> {mapped!r} (template vocabulary)")
         return mapped
     fallback = "medium" if "medium" in allowed else allowed[-1]
     logger.warning(
-        f"reasoning_effort {effort!r} not in {allowed} and has no alias; "
+        "Unknown reasoning effort without an alias; "
         f"using {fallback!r} (sending it verbatim would raise in the template)")
     return fallback
 
 
-def _extract_intent(body: dict, *, deepseek=False):
+def _extract_intent(body: dict):
     """Pull (enabled, effort) intent from anywhere a client might have put it.
 
     enabled: True/False/None (None = client said nothing about on/off).
@@ -88,7 +87,7 @@ def _extract_intent(body: dict, *, deepseek=False):
     ctk = ctk if isinstance(ctk, dict) else {}
 
     def switch(v):
-        if deepseek and isinstance(v, dict):
+        if isinstance(v, dict):
             return {"enabled": True, "disabled": False}.get(str(v.get("type")))
         return v
 
@@ -108,7 +107,7 @@ def _extract_intent(body: dict, *, deepseek=False):
     effort = body.get("reasoning_effort")
     if effort is None:
         effort = ctk.get("reasoning_effort")
-    if deepseek and isinstance(body.get("reasoning"), dict):
+    if isinstance(body.get("reasoning"), dict):
         reasoning = body["reasoning"]
         if effort is None:
             effort = reasoning.get("effort")
@@ -116,8 +115,7 @@ def _extract_intent(body: dict, *, deepseek=False):
             enabled = reasoning["enabled"]
     if isinstance(effort, str) and effort.strip().lower() in _EFFORT_OFF:
         effort = None
-        if enabled is None:
-            enabled = False  # "reasoning_effort: none" is an off signal
+        enabled = False  # "reasoning_effort: none" is an off signal
 
     # An explicit effort level implies thinking is ON: a client that asks for a
     # level obviously wants to think. This lets a client express reasoning with a
@@ -235,7 +233,7 @@ def normalize(body: dict, dialect: str, efforts=None, effort_aliases=None) -> di
     apply = _DIALECTS.get(dialect)
     if apply is None or not _has_signal(body):
         return body
-    enabled, effort = _extract_intent(body, deepseek=dialect.startswith("deepseek_v41"))
+    enabled, effort = _extract_intent(body)
     if dialect == "deepseek_v41_numeric" and effort is not None:
         # Keep numeric input exact. Let the server reject out-of-range values
         # rather than silently substituting a different level.
@@ -266,6 +264,8 @@ class DialectResolver:
         self.litellm_path = litellm_path or os.environ.get(
             "SPARKSTATION_LITELLM_CONFIG", "gateway/litellm.yaml")
         # (match, dialect, efforts, effort_aliases)
+        self.profiles = {}
+        self.bases = {}
         self._rules: list[tuple[str, str, list, dict]] = []
         self._default = "passthrough"
         self._alias_to_model: dict[str, str] = {}
@@ -295,6 +295,7 @@ class DialectResolver:
                  {str(k).strip().lower(): str(v).strip().lower()
                   for k, v in (r.get("effort_aliases") or {}).items()})
                 for r in (cfg.get("dialects") or []) if r.get("match")]
+            self.profiles = cfg.get("profiles") or {}
             self._default = str(cfg.get("default", "passthrough"))
             self._cfg_mtime = mtime
             logger.info(f"Loaded {len(self._rules)} reasoning dialect rule(s) "
@@ -313,16 +314,21 @@ class DialectResolver:
             return
         try:
             cfg = yaml.safe_load(open(self.litellm_path)) or {}
-            m = {}
+            m, bases = {}, {}
             for entry in (cfg.get("model_list") or []):
                 name = entry.get("model_name")
                 target = (entry.get("litellm_params") or {}).get("model", "")
                 if name:
+                    bases[name] = (entry.get("litellm_params") or {}).get("api_base")
                     m[name] = target
+            self.bases = bases
             self._alias_to_model = m
             self._litellm_mtime = mtime
         except Exception as e:
             logger.error(f"Failed to load {self.litellm_path}: {e}")
+
+    def served_name(self, alias: str) -> str:
+        return self._alias_to_model.get(alias, "").removeprefix("openai/")
 
     def dialect_for(self, alias: str) -> str:
         return self.policy_for(alias)[0]

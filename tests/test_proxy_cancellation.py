@@ -89,7 +89,8 @@ def handler(client, policy, *, unknown_key=False):
                clients=SimpleNamespace(resolve=lambda key: None if unknown_key else policy),
                extract_key=lambda headers: "fictional", DENY_UNKNOWN_KEY="unknown",
                reasoning=SimpleNamespace(policy_for=lambda alias: ("passthrough", None, None)),
-               _ensure_available=available, SYSTEMONE_PATH="v1/systemone")
+               _stream_observer=lambda *args: None,
+               _execution=lambda alias, policy: None, _ensure_available=available, SYSTEMONE_PATH="v1/systemone")
     for name in ["CLIENT_DENIED", "REQUESTS_TOTAL", "CLIENT_REQUESTS", "CLIENT_INFLIGHT", "TTFT", "REQUEST_DURATION"]:
         env[name] = Metric()
     exec(compile(ast.fix_missing_locations(ast.Module(body=nodes, type_ignores=[])), "gateway/proxy.py", "exec"), env)
